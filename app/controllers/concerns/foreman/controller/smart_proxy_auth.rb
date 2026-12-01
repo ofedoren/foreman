@@ -37,6 +37,8 @@ module Foreman::Controller::SmartProxyAuth
   end
 
   def require_user_login
+    return require_api_user_login if is_a?(::Api::BaseController)
+
     verify_authenticity_token
     if require_login == false || User.current.blank? || check_user_enabled == false
       render_error 'access_denied', :status => :forbidden unless performed? && api_request?
@@ -44,6 +46,15 @@ module Foreman::Controller::SmartProxyAuth
     end
     return false if (authorize == false || set_taxonomy == false)
     session_expiry
+    update_activity_time
+    true
+  end
+
+  def require_api_user_login
+    verify_authenticity_token
+    session_expiry
+    return false if performed? || authorize == false || set_taxonomy == false
+
     update_activity_time
     true
   end

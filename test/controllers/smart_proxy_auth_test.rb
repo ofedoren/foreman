@@ -1,98 +1,118 @@
 require 'test_helper'
 
-class SmartProxyAuthApiTest < ActionController::TestCase
-  tests "api/v2/config_reports"
+class SmartProxyAuthApiUserTest < ActionController::TestCase
+  tests 'api/v2/config_reports'
 
-  def described_class
-    Api::V2::ReportsController
-  end
-
-  def test_successful_authentication_with_valid_basic_auth_credentials_in_api_controller
-    User.current = users(:admin)
-
-    @controller.stubs(:auth_smart_proxy).returns(false)
-    @controller.stubs(:require_login).returns(true)
-    @controller.stubs(:check_user_enabled).returns(true)
-    @controller.stubs(:authorize).returns(true)
-    @controller.stubs(:verify_authenticity_token).returns(true)
-    @controller.stubs(:set_taxonomy).returns(true)
-    @controller.stubs(:session_expiry).returns(true)
-    @controller.stubs(:update_activity_time).returns(true)
-
-    assert @controller.send(:require_smart_proxy_or_login)
-  end
-
-  def test_failed_authentication_with_invalid_basic_auth_credentials_in_api_controller
+  setup do
     User.current = nil
-
+    reset_api_credentials
+    Setting[:restrict_registered_smart_proxies] = true
     @controller.stubs(:auth_smart_proxy).returns(false)
-    @controller.stubs(:require_login).returns(false)
+  end
+
+  test 'valid Basic credentials authenticate the user' do
+    set_basic_auth(users(:apiadmin), 'secret')
+
+    post :create, params: { config_report: read_json_fixture('reports/empty.json') }
+
+    assert_response :created
+    assert_equal users(:apiadmin).id, session[:user]
+    assert session[:api_authenticated_session]
+  end
+
+  test 'invalid Basic credentials return an authentication error' do
+    set_basic_auth(users(:apiadmin), 'incorrect-password')
+    @controller.expects(:authorized).never
+    @controller.expects(:update_activity_time).never
 
     post :create
 
-    assert_response :forbidden
-    assert_template "api/v2/errors/access_denied"
+    assert_response :unauthorized
+    assert_template 'api/v2/errors/unauthorized'
+    assert_nil session[:user]
   end
 
-  def test_successful_smart_proxy_authentication_in_api_controller
-    Setting[:restrict_registered_smart_proxies] = false
-    @controller.stubs(:auth_smart_proxy).returns(true)
+  test 'missing credentials return an authentication error' do
+    @controller.expects(:set_taxonomy).never
+    @controller.expects(:update_activity_time).never
 
-    assert @controller.send(:require_smart_proxy_or_login)
+    post :create
+
+    assert_response :unauthorized
+    assert_template 'api/v2/errors/unauthorized'
   end
 
-  def test_require_smart_proxy_or_login_accepts_callable_features
-    User.current = users(:admin)
+  [false, true].each do |send_credentials|
+    test "expired sessions are cleared before authentication with credentials supplied: #{send_credentials}" do
+      set_basic_auth(users(:apiadmin), 'secret') if send_credentials
+      @controller.expects(:authenticate).never
+      @controller.expects(:authorized).never
+      @controller.expects(:set_taxonomy).never
+      @controller.expects(:update_activity_time).never
 
-    @controller.stubs(:auth_smart_proxy).returns(false)
-    @controller.stubs(:require_login).returns(true)
-    @controller.stubs(:check_user_enabled).returns(true)
-    @controller.stubs(:authorize).returns(true)
-    @controller.stubs(:verify_authenticity_token).returns(true)
-    @controller.stubs(:set_taxonomy).returns(true)
-    @controller.stubs(:session_expiry).returns(true)
-    @controller.stubs(:update_activity_time).returns(true)
+      post :create, session: { user: users(:apiadmin).id, expires_at: 5.minutes.ago.to_i }
 
-    assert_raise ArgumentError, 'test' do
-      @controller.send(:require_smart_proxy_or_login, proc { raise ArgumentError, 'test' })
+      assert_response :unauthorized
+      assert_nil session[:user]
+      assert_nil session[:expires_at]
     end
   end
 
-  def test_require_user_login_calls_all_required_filters
-    User.current = users(:admin)
+  test 'an unexpired session authenticates the user and refreshes activity' do
+    travel_to Time.current.change(usec: 0) do
+      post :create, params: { config_report: read_json_fixture('reports/empty.json') },
+        session: { user: users(:apiadmin).id, expires_at: 30.seconds.from_now.to_i, api_authenticated_session: true }
 
-    @controller.expects(:require_login).returns(true)
-    @controller.expects(:check_user_enabled).returns(true)
-    @controller.expects(:authorize).returns(true)
-    @controller.expects(:verify_authenticity_token).returns(true)
-    @controller.expects(:set_taxonomy).returns(true)
-    @controller.expects(:session_expiry).returns(true)
-    @controller.expects(:update_activity_time).returns(true)
-
-    assert @controller.send(:require_user_login)
+      assert_response :created
+      assert_equal users(:apiadmin).id, session[:user]
+      assert_equal Setting[:idle_timeout].minutes.from_now.to_i, session[:expires_at]
+    end
   end
 
-  def test_require_user_login_fails_when_user_current_is_nil
-    User.current = nil
+  test 'permission denial preserves the session expiry without refreshing activity' do
+    expires_at = 30.seconds.from_now.to_i
+    @controller.stubs(:authorized).returns(false)
+    @controller.expects(:update_activity_time).never
 
-    @controller.stubs(:require_login).returns(true)
-    @controller.stubs(:check_user_enabled).returns(true)
-    @controller.stubs(:performed?).returns(false)
-    @controller.expects(:render_error).with('access_denied', status: :forbidden)
+    post :create, session: { user: users(:apiadmin).id, expires_at: expires_at }
 
-    refute @controller.send(:require_user_login)
+    assert_response :forbidden
+    assert_template 'api/v2/errors/access_denied'
+    assert_equal expires_at, session[:expires_at]
   end
 
-  def test_require_user_login_does_not_render_error_when_already_performed_for_api
-    User.current = nil
+  test 'disabled session users are rejected before checking permissions' do
+    users(:apiadmin).update_column(:disabled, true)
+    @controller.expects(:authorized).never
+    @controller.expects(:update_activity_time).never
 
-    @controller.stubs(:require_login).returns(true)
-    @controller.stubs(:check_user_enabled).returns(true)
-    @controller.stubs(:performed?).returns(true)
-    @controller.stubs(:api_request?).returns(true)
-    @controller.expects(:render_error).never
+    post :create, session: { user: users(:apiadmin).id, expires_at: 30.seconds.from_now.to_i }
 
-    refute @controller.send(:require_user_login)
+    assert_response :unauthorized
+  end
+
+  test 'an accepted proxy bypasses user authentication and session expiry' do
+    expires_at = 5.minutes.ago.to_i
+    @controller.expects(:auth_smart_proxy).returns(true)
+    @controller.expects(:authenticate).never
+    @controller.expects(:session_expiry).never
+    @controller.expects(:update_activity_time).never
+
+    post :create, params: { config_report: read_json_fixture('reports/empty.json') },
+      session: { user: users(:apiadmin).id, expires_at: expires_at }
+
+    assert_response :created
+    assert_equal expires_at, session[:expires_at]
+  end
+end
+
+class SmartProxyAuthApiTest < ActionController::TestCase
+  tests 'api/v2/config_reports'
+
+  def test_require_smart_proxy_or_login_accepts_callable_features
+    assert_raise ArgumentError, 'test' do
+      @controller.send(:require_smart_proxy_or_login, proc { raise ArgumentError, 'test' })
+    end
   end
 
   def test_certificate_with_dn_permits_access
@@ -268,19 +288,57 @@ class SmartProxyAuthApiTest < ActionController::TestCase
   end
 end
 
-class SmartProxyAuthWebUITest < ActionController::TestCase
-  tests "hosts"
+class SmartProxyAuthHostsController < HostsController
+  add_smart_proxy_filters :index
 
-  def described_class
-    HostsController
+  def index
+    render plain: 'authenticated'
+  end
+end
+
+class SmartProxyAuthWebUITest < ActionController::TestCase
+  tests SmartProxyAuthHostsController
+
+  setup do
+    @routes = ActionDispatch::Routing::RouteSet.new
+    @routes.draw { get 'smart_proxy_auth_hosts', to: 'smart_proxy_auth_hosts#index' }
   end
 
-  def test_successful_authentication_with_valid_basic_auth_credentials_in_web_ui_controller
+  [:json, :yaml].each do |format|
+    test "a web controller authenticates a valid session for #{format}" do
+      User.current = nil
+      reset_api_credentials
+      Setting[:restrict_registered_smart_proxies] = true
+      @controller.stubs(:auth_smart_proxy).returns(false)
+
+      get :index, format: format, session: set_session_user
+
+      assert_response :success
+      assert_equal users(:admin).id, session[:user]
+      assert_equal 'authenticated', response.body
+    end
+
+    test "a web controller rejects a disabled current user for #{format}" do
+      users(:admin).update_column(:disabled, true)
+      User.current = users(:admin)
+      reset_api_credentials
+      Setting[:restrict_registered_smart_proxies] = true
+      @controller.stubs(:auth_smart_proxy).returns(false)
+      @controller.expects(:authorized).never
+
+      get :index, format: format, session: set_session_user
+
+      assert_redirected_to Rails.application.routes.url_helpers.login_users_path
+      assert_nil session[:user]
+    end
+  end
+
+  def test_web_user_fallback_runs_login_and_account_checks
     User.current = users(:admin)
 
     @controller.stubs(:auth_smart_proxy).returns(false)
-    @controller.stubs(:require_login).returns(true)
-    @controller.stubs(:check_user_enabled).returns(true)
+    @controller.expects(:require_login).returns(true)
+    @controller.expects(:check_user_enabled).returns(true)
     @controller.stubs(:authorize).returns(true)
     @controller.stubs(:verify_authenticity_token).returns(true)
     @controller.stubs(:set_taxonomy).returns(true)
@@ -290,7 +348,7 @@ class SmartProxyAuthWebUITest < ActionController::TestCase
     assert @controller.send(:require_smart_proxy_or_login)
   end
 
-  def test_failed_authentication_with_invalid_basic_auth_credentials_in_web_ui_controller
+  def test_web_user_fallback_denies_failed_login
     User.current = nil
 
     @controller.stubs(:auth_smart_proxy).returns(false)
