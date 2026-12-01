@@ -2,16 +2,20 @@ module Api
   # TODO: inherit from application controller after cleanup
   class BaseController < ActionController::Base
     include ApplicationShared
-    include Foreman::Controller::ApiCsrfProtection
+    include Foreman::Controller::ApiSmartProxyAuth
     include Foreman::Controller::BruteforceProtection
 
     before_action :load_settings
-    before_action :session_expiry
-    before_action :set_default_response_format, :authorize, :set_taxonomy
+    before_action :authenticate_registered_smart_proxy
+    include Foreman::Controller::ApiCsrfProtection
+
+    before_action :session_expiry, unless: :smart_proxy_authenticated_request?
+    before_action :set_default_response_format, :authorize
+    before_action :set_taxonomy, unless: :smart_proxy_authenticated_request?
     before_action :check_media_type
     before_action :assign_lone_taxonomies, :only => :create
     before_action :add_info_headers, :set_gettext_locale
-    before_action :update_activity_time
+    before_action :update_activity_time, unless: :smart_proxy_authenticated_request?
     around_action :set_timezone
 
     respond_to :json
@@ -212,6 +216,8 @@ module Api
     end
 
     def authorize
+      return true if smart_proxy_authenticated_request?
+
       if bruteforce_attempt?
         log_bruteforce
         render_error('bruteforce_attempt', :status => :unauthorized)
@@ -451,6 +457,12 @@ module Api
 
     def parameter_filter_context
       Foreman::ParameterFilter::Context.new(:api, controller_name, params[:action])
+    end
+
+    private
+
+    def protect_api_from_forgery?
+      !smart_proxy_authenticated_request? && super
     end
 
     class << self

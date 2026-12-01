@@ -4,7 +4,6 @@ module Api
       include Api::Version2
       include Api::V2::BulkHostsExtension
       include ScopesPerAction
-      include Foreman::Controller::SmartProxyAuth
       include Foreman::Controller::Parameters::Host
       include ParameterAttributes
 
@@ -16,7 +15,7 @@ module Api
       check_permissions_for %w{power boot}
       before_action :process_parameter_attributes, :only => %w{update}
 
-      add_smart_proxy_filters :facts, :features => proc { Foreman::Plugin.fact_importer_registry.fact_features }
+      allow_smart_proxy_access :facts, features: -> { Foreman::Plugin.fact_importer_registry.fact_features }
 
       add_scope_for(:index) do |base_scope|
         base_scope.preload([:host_statuses, :compute_resource, :hostgroup, :operatingsystem,

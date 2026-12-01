@@ -1,0 +1,38 @@
+= Smart Proxy authentication for API actions
+
+API controllers can allow registered Smart Proxies alongside ordinary API users:
+
+[source,ruby]
+----
+allow_smart_proxy_access :create, features: -> { ['My Feature'] }
+----
+
+Plugins can declare access to existing API actions during plugin registration,
+without loading controllers or modifying their callbacks:
+
+[source,ruby]
+----
+Foreman::Plugin.register :my_plugin do
+  allow_smart_proxy_access 'katello/api/v2/organizations',
+    actions: [:index, :download_debug_certificate],
+    features: -> { ['My Feature'] }
+end
+----
+
+Controller paths and action names match Rails' `controller_path` and `action_name`.
+Feature callables run during the request. An omitted or empty feature list allows
+any registered proxy, subject to Foreman's existing proxy trust settings.
+Multiple matching plugin declarations allow access when any declaration authenticates
+the proxy.
+
+Foreman authenticates eligible proxies before CSRF, session expiry, authorization,
+and resource lookups. Successful proxy authentication uses the existing anonymous
+API administrator identity and does not renew the user session. Other requests
+follow the ordinary API callback chain, including CSRF protection, session expiry,
+authentication, disabled-account checks, permissions, and activity updates.
+
+Existing API calls to `add_smart_proxy_filters` delegate to this mechanism.
+The UI controller concern retains its existing behavior. Plugins adopting the
+registration API require a Foreman version that provides it; register the policies
+before serving requests. Katello and foreman_rh_cloud changes removing their old
+callback-reordering hooks must be deployed together.

@@ -6,6 +6,12 @@ module Foreman::Controller::SmartProxyAuth
 
   module ClassMethods
     def add_smart_proxy_filters(actions, options = {})
+      # API controllers use their regular callback chain for the user fallback.
+      if respond_to?(:allow_smart_proxy_access)
+        allow_smart_proxy_access(actions, **options)
+        return
+      end
+
       skip_before_action :require_login, :check_user_enabled, :only => actions, :raise => false
       skip_before_action :authorize, :only => actions
       skip_before_action :verify_authenticity_token, :only => actions

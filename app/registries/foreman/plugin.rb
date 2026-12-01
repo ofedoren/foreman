@@ -45,6 +45,14 @@ module Foreman #:nodoc:
 
     class << self
       attr_reader :registered_plugins, :registries
+
+      def smart_proxy_access_for(controller_path, action_name)
+        registered_plugins.values.flat_map do |plugin|
+          plugin.smart_proxy_access_rules.fetch(controller_path, []).select do |rule|
+            rule[:actions].include?(action_name)
+          end
+        end
+      end
       attr_accessor :tests_to_skip
       private :new
 
@@ -149,7 +157,7 @@ module Foreman #:nodoc:
     prepend Foreman::Plugin::GlobalJs
 
     def_field :name, :description, :url, :author, :author_url, :version, :path
-    attr_reader :id, :logging, :provision_methods, :compute_resources, :to_prepare_callbacks,
+    attr_reader :id, :logging, :provision_methods, :compute_resources, :to_prepare_callbacks, :smart_proxy_access_rules,
       :facets, :rbac_registry, :dashboard_widgets, :info_providers, :smart_proxy_references,
       :renderer_variable_loaders, :host_ui_description, :hostgroup_ui_description, :ping_extension, :status_extension,
       :allowed_registration_vars, :observable_events, :gettext_domain, :locale_path, :preload_scopes
@@ -184,6 +192,14 @@ module Foreman #:nodoc:
       @gettext_domain = nil
       @locale_path = nil
       @preload_scopes = {}
+      @smart_proxy_access_rules = {}
+    end
+
+    # Controller paths are strings so registration never loads or modifies controllers.
+    # Features may be a callable, evaluated for each matching request.
+    def allow_smart_proxy_access(controller_path, actions:, features: nil)
+      rules = (@smart_proxy_access_rules[controller_path.to_s] ||= [])
+      rules << { actions: Array(actions).map(&:to_s), features: features }
     end
 
     def engine

@@ -96,6 +96,11 @@ You can make sure Webpack knows about your plugin by executing script `plugin_we
 
 You can use https://github.com/theforeman/foreman/blob/develop/developer_docs/slot-and-fill.asciidoc[Slot&Fill] to extend react components from core.
 
+## Smart Proxy access to API actions
+
+For Smart Proxy access to API actions, use the registration interface described in
+link:smart-proxy-api-authentication.asciidoc[Smart Proxy authentication for API actions].
+
 ## Testing for regressions in core
 
 To ensure plugins don't break core functionality, you can run `rake test:core_tests` which will execute a small set of tests from Foreman core.

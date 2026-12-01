@@ -2,13 +2,12 @@ module Api
   module V2
     class ConfigReportsController < V2::BaseController
       include Api::Version2
-      include Foreman::Controller::SmartProxyAuth
 
       before_action :find_resource, :only => %w{destroy}
       before_action :setup_search_options, :only => [:index, :last]
       before_action :compatibility, :only => :create
 
-      add_smart_proxy_filters :create, :features => proc { ReportImporter.authorized_smart_proxy_features }
+      allow_smart_proxy_access :create, features: -> { ReportImporter.authorized_smart_proxy_features }
 
       api :GET, "/config_reports/", N_("List all reports")
       param_group :search_and_pagination, ::Api::V2::BaseController
